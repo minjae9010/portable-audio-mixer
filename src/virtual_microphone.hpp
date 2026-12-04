@@ -43,6 +43,11 @@ inline CONFIGRET change(const std::wstring& id, bool enable) {
     auto cr = CM_Locate_DevNodeW(&node, const_cast<wchar_t*>(id.c_str()), CM_LOCATE_DEVNODE_NORMAL);
     if (cr != CR_SUCCESS) return cr;
     if (!isCable(node)) return CR_INVALID_DEVNODE;
+    if (!enable) {
+        ULONG flags = 0, problem = 0;
+        if (CM_Get_DevNode_Status(&flags, &problem, node, 0) == CR_SUCCESS &&
+            (flags & DN_HAS_PROBLEM) && problem == CM_PROB_DISABLED) return CR_SUCCESS;
+    }
     return enable ? CM_Enable_DevNode(node, 0) : CM_Disable_DevNode(node, CM_DISABLE_UI_NOT_OK | CM_DISABLE_PERSIST);
 }
 inline bool belongsTo(IMMDevice* device, const std::wstring& adapter) {
@@ -129,14 +134,26 @@ inline std::wstring findEndpoint(const std::wstring& adapter, EDataFlow flow) {
     }
     return selectEndpoint(candidates);
 }
-struct GuardState { DWORD result; wchar_t instance[MAX_DEVICE_ID_LEN]; };
+struct GuardState { DWORD result; wchar_t instance[MAX_DEVICE_ID_LEN]; DWORD cleanupResult; };
 constexpr DWORD Pending = 0xffffffff, Missing = 0xfffffffe, Busy = 0xfffffffd, Ambiguous = 0xfffffffc;
+inline bool needsRecovery(DWORD cleanupResult) { return cleanupResult == Pending; }
+inline std::wstring shutdownError(DWORD error) {
+    std::wstring message = L"VB-CABLE 비활성화에 실패했습니다. (CM " + std::to_wstring(error) + L")\n\n";
+    if (error == CR_ACCESS_DENIED)
+        message += L"관리자 권한이 필요합니다. 앱을 관리자 권한으로 다시 실행한 뒤 종료해 주세요.";
+    else if (error == CR_REMOVE_VETOED || error == CR_NOT_DISABLEABLE)
+        message += L"장치가 종료 요청을 거부했습니다. CABLE을 사용하는 프로그램의 오디오 연결을 해제한 뒤 다시 시도해 주세요.";
+    else
+        message += L"장치 관리자에서 VB-Audio Virtual Cable을 사용 안 함으로 바꿔 주세요.";
+    return message;
+}
 // Parent identity is an inherited process handle, never a reusable PID.
 template<class Enumerate, class Change, class Report>
 int runGuardWith(HANDLE parent, HANDLE stop, HANDLE ready, HANDLE mapping,
                  const wchar_t* leaseName, Enumerate enumerate, Change setState, Report report) {
     auto* state = static_cast<GuardState*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(GuardState)));
     if (!state) return 2;
+    state->cleanupResult = Pending;
     HANDLE mutex = CreateMutexW(nullptr, FALSE, leaseName);
     DWORD result = Busy; bool acquired = false;
     if (mutex) {
@@ -159,14 +176,18 @@ int runGuardWith(HANDLE parent, HANDLE stop, HANDLE ready, HANDLE mapping,
     }
     DWORD disabled = CR_SUCCESS;
     if (!id.empty()) {
-        for (unsigned attempt = 0; attempt < 5; ++attempt) {
+        for (unsigned attempt = 0; attempt < 10; ++attempt) {
             disabled = setState(id, false);
             if (disabled == CR_SUCCESS || disabled == CR_NO_SUCH_DEVNODE) break;
-            Sleep(200);
+            if (disabled == CR_ACCESS_DENIED || disabled == CR_INVALID_DEVNODE) break;
+            if (attempt + 1 < 10) Sleep(300);
         }
-        if (disabled != CR_SUCCESS && disabled != CR_NO_SUCH_DEVNODE)
-            report(disabled);
     }
+    // Publish completion before reporting; the parent must not repeat a completed
+    // cleanup just because the watchdog has exited (or is showing its error).
+    state->cleanupResult = disabled;
+    if (disabled != CR_SUCCESS && disabled != CR_NO_SUCH_DEVNODE)
+        report(disabled);
     if (acquired) ReleaseMutex(mutex);
     if (mutex) CloseHandle(mutex);
     UnmapViewOfFile(state);
@@ -175,8 +196,7 @@ int runGuardWith(HANDLE parent, HANDLE stop, HANDLE ready, HANDLE mapping,
 }
 inline int runGuard(HANDLE parent, HANDLE stop, HANDLE ready, HANDLE mapping) {
     return runGuardWith(parent, stop, ready, mapping, L"Global\\PortableMixer.VBCable.Lease.v1", cables, change,
-        [](DWORD) { MessageBoxW(nullptr,
-            L"VB-CABLE 비활성화에 실패했습니다. 장치 관리자에서 VB-Audio Virtual Cable을 사용 안 함으로 바꿔 주세요.",
+        [](DWORD error) { MessageBoxW(nullptr, shutdownError(error).c_str(),
             L"Portable Mixer 장치 종료 실패", MB_OK | MB_ICONERROR | MB_SETFOREGROUND); });
 }
 inline int guardCommandLine() {
@@ -211,7 +231,7 @@ public:
             if (parent) CloseHandle(parent);
             error_ = L"가상 마이크 종료 감시를 준비하지 못했습니다."; return;
         }
-        *state_ = {}; state_->result = Pending;
+        *state_ = {}; state_->result = Pending; state_->cleanupResult = Pending;
         wchar_t exe[32768]{};
         const DWORD length = GetModuleFileNameW(nullptr, exe, 32768);
         HANDLE inherited[]{parent, stop_, ready_, mapping_};
@@ -240,7 +260,8 @@ public:
         if (process_) {
             const DWORD stopped = WaitForSingleObject(process_, 5000);
             if (stopped == WAIT_OBJECT_0 &&
-                state_ && WaitForSingleObject(ready_, 0) == WAIT_OBJECT_0 && state_->result == CR_SUCCESS) {
+                state_ && WaitForSingleObject(ready_, 0) == WAIT_OBJECT_0 && state_->result == CR_SUCCESS &&
+                needsRecovery(state_->cleanupResult)) {
                 // Recover if the watchdog alone was killed. Do not race a new owner.
                 HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Global\\PortableMixer.VBCable.Lease.v1");
                 if (mutex) {
@@ -249,7 +270,7 @@ public:
                         const auto result = change(state_->instance, false);
                         ReleaseMutex(mutex);
                         if (result != CR_SUCCESS && result != CR_NO_SUCH_DEVNODE)
-                            MessageBoxW(nullptr, L"VB-CABLE을 비활성화하지 못했습니다. 장치 관리자에서 사용 안 함으로 바꿔 주세요.",
+                            MessageBoxW(nullptr, shutdownError(result).c_str(),
                                 L"Portable Mixer", MB_OK | MB_ICONERROR);
                     }
                     CloseHandle(mutex);

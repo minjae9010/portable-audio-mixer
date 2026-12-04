@@ -15,6 +15,7 @@ struct Fixture {
     std::atomic<int> enables{0}, disables{0}, reports{0};
     std::thread worker;
     DWORD enableResult = CR_SUCCESS, disableResult = CR_SUCCESS;
+    int transientFailures = 0;
     int count = 1, exitCode = -1;
     HANDLE clone(HANDLE h) {
         HANDLE copy = nullptr;
@@ -31,7 +32,8 @@ struct Fixture {
                 [this](const std::wstring& id, bool enabled) -> CONFIGRET {
                     if (id != L"TEST-ONLY-NO-REAL-DEVICE") return CR_INVALID_DEVNODE;
                     if (enabled) { ++enables; return enableResult; }
-                    ++disables; return disableResult;
+                    const int attempt = ++disables;
+                    return attempt <= transientFailures ? CR_REMOVE_VETOED : disableResult;
                 }, [this](DWORD) { ++reports; });
         });
         require(WaitForSingleObject(ready,3000)==WAIT_OBJECT_0,"guard startup timeout");
@@ -54,7 +56,9 @@ int main() {
         const std::wstring name=L"Local\\PortableMixer.Test.Lease."+std::to_wstring(GetCurrentProcessId());
         { Fixture f; f.start(name); require(f.state->result==CR_SUCCESS,"startup success");
           require(f.enables==1 && f.disables==0,"enabled only while parent lives");
-          f.finish(); require(f.disables==1 && f.exitCode==0,"normal exit disables"); }
+          require(virtual_mic::needsRecovery(f.state->cleanupResult),"unfinished cleanup requires watchdog recovery");
+          f.finish(); require(f.disables==1 && f.exitCode==0,"normal exit disables");
+          require(f.state->cleanupResult==CR_SUCCESS && !virtual_mic::needsRecovery(f.state->cleanupResult),"completed cleanup must not disable twice"); }
         { Fixture f; f.start(name); f.finish(true); require(f.disables==1,"parent death disables"); }
         { Fixture a; a.start(name); Fixture b; b.start(name); b.finish();
           require(b.state->result==virtual_mic::Busy && b.enables==0 && b.disables==0,"second instance must not change device");
@@ -66,7 +70,12 @@ int main() {
         { Fixture f; SetEvent(f.parent); f.start(name); f.finish();
           require(f.enables==0 && f.disables==1,"parent died before enable"); }
         { Fixture f; f.disableResult=CR_REMOVE_VETOED; f.start(name); f.finish();
-          require(f.disables==5 && f.reports==1 && f.exitCode==3,"disable failure retries and reports"); }
+          require(f.disables==10 && f.reports==1 && f.exitCode==3,"disable failure retries and reports");
+          require(f.state->cleanupResult==CR_REMOVE_VETOED && !virtual_mic::needsRecovery(f.state->cleanupResult),"reported failure must not trigger duplicate cleanup"); }
+        { Fixture f; f.transientFailures=5; f.start(name); f.finish();
+          require(f.disables==6 && f.reports==0 && f.exitCode==0,"audio release beyond the old retry window recovers"); }
+        { Fixture f; f.disableResult=CR_ACCESS_DENIED; f.start(name); f.finish();
+          require(f.disables==1 && f.reports==1 && f.state->cleanupResult==CR_ACCESS_DENIED,"access denial is reported without futile retries"); }
         { Fixture f; f.disableResult=CR_NO_SUCH_DEVNODE; f.start(name); f.finish();
           require(f.disables==1 && f.reports==0 && f.exitCode==0,"removed device is already disconnected"); }
         using cable_install_finish::Status;
@@ -86,7 +95,8 @@ int main() {
           auto disable=[&](const std::wstring&) -> CONFIGRET { ++writes; return CR_SUCCESS; };
           require(cable_install_finish::settle(many,disable,verified,pause).status==Status::Ambiguous && writes==0,"ambiguous install leaves devices untouched"); }
         std::cout << "5 post-install cleanup scenarios passed.\n";
-        std::cout << "9 virtual-device lifecycle scenarios passed (mock device operations; real Windows waits/handles).\n";
+        require(virtual_mic::shutdownError(CR_REMOVE_VETOED).find(std::to_wstring(CR_REMOVE_VETOED))!=std::wstring::npos,"shutdown diagnostic includes actual CM error");
+        std::cout << "11 virtual-device lifecycle scenarios passed (mock device operations; real Windows waits/handles).\n";
         return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }
