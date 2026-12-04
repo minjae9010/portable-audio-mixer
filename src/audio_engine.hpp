@@ -8,6 +8,8 @@
 #include "mix_output.hpp"
 #include "mix_monitor.hpp"
 #include "mix_inputs.hpp"
+#include "soundboard.hpp"
+#include "clip_capture.hpp"
 
 class AudioEngine {
     HANDLE stop_ = nullptr;
@@ -20,6 +22,9 @@ public:
     mix::OutputControl output;
     MixMonitor monitor;
     mix::Inputs inputs;
+    Soundboard soundboard;
+    mix::ClipCapture clipCapture;
+    std::atomic<mix::Route> route{mix::Route::Live};
     std::atomic<bool> active{false};
     std::atomic<float> processGain{1}, micGain{1};
     std::atomic<float> processPeak{0}, micPeak{0}, outputPeak{0};

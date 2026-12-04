@@ -353,6 +353,7 @@ void AudioEngine::start(std::wstring micId, std::wstring path, std::wstring outp
 void AudioEngine::stop() {
     SetEvent(stop_);
     if (thread_.joinable()) thread_.join();
+    soundboard.stopAll();
 }
 void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring outputId) noexcept {
     try {
@@ -371,7 +372,7 @@ void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring output
         AudioScheduling scheduling;
         if (WaitForSingleObject(stop_, 0) == WAIT_OBJECT_0)
             throw Failure{HRESULT_FROM_WIN32(ERROR_CANCELLED), L"Stopped"};
-        VirtualMicSink output(outputId);
+        VirtualMicSink cableSink(outputId);
         uint64_t outputDrops = 0;
         std::unique_ptr<DiskSink> disk;
         if (!path.empty()) disk = std::make_unique<DiskSink>(path);
@@ -382,8 +383,8 @@ void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring output
         const uint64_t epoch = qpc100ns(); int64_t cursor = 0;
         std::map<std::wstring,std::unique_ptr<InputGroup>> groups;
         ULONGLONG nextRefresh=0;
-        auto refreshInputs=[&] {
-            auto selected=inputs.snapshot();
+        auto refreshInputs=[&](mix::Route currentRoute) {
+            auto selected=currentRoute==mix::Route::Live ? inputs.snapshot() : std::vector<mix::Input>{};
             deduplicateTrees(selected);
             for(auto it=groups.begin();it!=groups.end();) {
                 auto found=std::find_if(selected.begin(),selected.end(),[&](const auto& input){return input.key==it->first;});
@@ -396,8 +397,9 @@ void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring output
                 groups.emplace(key,std::make_unique<InputGroup>(*this,std::move(input),epoch));
             }
         };
-        auto render=[&](int64_t first,mix::Block& block) {
-            mix::Block apps{}, raw{}, voice{};
+        auto render=[&](int64_t first,mix::Block& block,mix::Block* speakerBlock) {
+            const auto currentRoute=route.load();
+            mix::Block apps{}, raw{}, voice{}, clipAudio{};
             uint64_t inputLate=0,inputMissing=0,inputOverflow=0;
             for(auto& item:groups) {
                 auto& group=*item.second; mix::Block source{};
@@ -411,33 +413,45 @@ void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring output
                 mix::add(apps,source);
             }
             processPeak=appFader.apply(apps,processGain.load());
+            if(currentRoute==mix::Route::Live) clipCapture.push(apps);
             float voicePeak=0;
             for(size_t i=0;mic.client && i<voice.size();++i) {
                 voice[i]=micTimeline.take(first+static_cast<int64_t>(i));
                 voicePeak=std::max(voicePeak,std::max(std::abs(voice[i].l),std::abs(voice[i].r)));
             }
             micPeak=voicePeak; micFader.apply(voice,micGain.load());
-            block=apps; mix::add(block,voice); clips+=mix::limit(block);
+            if(currentRoute==mix::Route::Soundbox) soundboard.render(clipAudio);
+            block=mix::compose(currentRoute,apps,voice,clipAudio);
             outputPeak=outputFader.apply(block,this->output); this->output.peak=outputPeak.load();
+            // Limit once after the master gain so attenuation preserves mix
+            // headroom and amplification cannot overflow any output path.
+            clips+=mix::limit(block);
+            if(speakerBlock) *speakerBlock=mix::speakerMonitorBlock(currentRoute,block,clipAudio);
             late=inputLate+micTimeline.late; missing=inputMissing+micTimeline.missing;
             overflows=inputOverflow+micTimeline.overflow+outputDrops;
+            return currentRoute;
         };
         if(mic.client) mic.start();
         this->output.active=true;
         status(disk ? L"Mixing to virtual microphone and WAV." : L"Mixing to virtual microphone.");
         HANDLE waits[]{stop_,mic.event};
+        auto lastRoute=route.load();
         for (;;) {
-            const DWORD w=WaitForMultipleObjects(2,waits,FALSE,10);
+            const DWORD w=mic.client ? WaitForMultipleObjects(2,waits,FALSE,10) : WaitForSingleObject(stop_,10);
             if(w==WAIT_OBJECT_0) break;
             if(w==WAIT_FAILED) throw Failure{HRESULT_FROM_WIN32(GetLastError()),L"Capture wait"};
             if(mic.client) mic.drain(micTimeline,epoch,*this);
-            if(GetTickCount64()>=nextRefresh) { refreshInputs(); nextRefresh=GetTickCount64()+250; }
+            const auto newRoute=route.load();
+            if(newRoute!=lastRoute || GetTickCount64()>=nextRefresh) {
+                refreshInputs(newRoute); lastRoute=newRoute; nextRefresh=GetTickCount64()+250;
+            }
             const int64_t ready=mix::samplePosition(qpc100ns(),epoch)-mix::Rate*80/1000;
             if(ready-cursor>mix::Rate/2) throw std::runtime_error("Audio worker stalled over 500 ms; recording stopped");
             while(cursor+mix::BlockFrames<=ready) {
-                mix::Block block; render(cursor,block);
-                if(!output.push(block)) outputDrops+=mix::BlockFrames;
-                monitor.push(block);
+                mix::Block block, speakers;
+                const auto renderedRoute=render(cursor,block,&speakers);
+                if(!cableSink.push(block)) outputDrops+=mix::BlockFrames;
+                monitor.push(speakers,renderedRoute==mix::Route::Soundbox ? MixMonitor::Feed::Clips : MixMonitor::Feed::FullMix);
                 if(disk) disk->push(block);
                 cursor+=mix::BlockFrames;
             }
@@ -446,7 +460,7 @@ void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring output
         if(mic.client) { mic.stop(); mic.drain(micTimeline,epoch,*this); }
         for(auto& item:groups) for(auto& tap:item.second->taps) tap->stop();
         if(disk && end-cursor<=mix::Rate/2) {
-            while(cursor<end) { mix::Block block; render(cursor,block); disk->push(block); cursor+=mix::BlockFrames; }
+            while(cursor<end) { mix::Block block; render(cursor,block,nullptr); disk->push(block); cursor+=mix::BlockFrames; }
         }
         groups.clear();
         if(disk) disk->finish();
@@ -461,6 +475,8 @@ void AudioEngine::run(std::wstring micId, std::wstring path, std::wstring output
     } catch (const std::exception& e) { status(L"Error: " + widen(e.what())); }
       catch (...) { status(L"Unexpected audio error. Recording stopped."); }
     monitor.stop();
+    clipCapture.halt();
     output.peak=0; output.active=false; outputPeak=0;
+    soundboard.stopAll();
     active = false;
 }

@@ -24,6 +24,14 @@ int main(int argc,char** argv) {
         if(argc!=2) throw std::runtime_error("Expected app path");
         module=LoadLibraryExA(argv[1],nullptr,LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
         if(!module) throw std::runtime_error("Read app resources");
+        HRSRC manifest=FindResourceW(module,MAKEINTRESOURCEW(1),MAKEINTRESOURCEW(24));
+        HGLOBAL manifestData=manifest ? LoadResource(module,manifest) : nullptr;
+        const auto* manifestText=static_cast<const char*>(manifestData ? LockResource(manifestData) : nullptr);
+        if(!manifestText) throw std::runtime_error("App manifest is not embedded");
+        const std::string xml(manifestText,SizeofResource(module,manifest));
+        if(xml.find("level=\"requireAdministrator\"")==std::string::npos ||
+           xml.find(">PerMonitorV2<")==std::string::npos)
+            throw std::runtime_error("App manifest must preserve device-management elevation and DPI awareness");
         unsigned checked=0;
         for(const auto& entry:cable_bundle::entries) {
             const auto data=cable_installer::resource(module,entry);
@@ -31,7 +39,7 @@ int main(int argc,char** argv) {
             ++checked;
         }
         FreeLibrary(module); module=nullptr;
-        std::cout<<checked<<" embedded vendor files match the pinned original package. Installer was not executed.\n";
+        std::cout<<checked<<" embedded vendor files match the pinned package; application manifest verified. Installer was not executed.\n";
         return 0;
     } catch(const std::exception& error) {
         if(module) FreeLibrary(module);

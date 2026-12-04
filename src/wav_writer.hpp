@@ -24,19 +24,26 @@ public:
         header();
     }
     WavWriter(const WavWriter&) = delete;
-    void write(const Block& block) {
-        constexpr uint32_t size = BlockFrames * 4;
+    void writePcm(const int16_t* samples,size_t count) {
+        if(count>BlockFrames*2 || count%2) throw std::runtime_error("Invalid WAV PCM block");
+        const auto size=static_cast<uint32_t>(count*2);
         if (bytes_ > std::numeric_limits<uint32_t>::max() - 36 - size)
             throw std::runtime_error("WAV RIFF 4 GiB limit reached; start a new recording");
-        std::array<char, size> data{};
+        std::array<char, BlockFrames*4> data{};
         size_t pos = 0;
-        for (auto frame : block) for (float v : {frame.l, frame.r}) {
-            const auto sample = static_cast<uint16_t>(toPcm(v));
+        for(size_t i=0;i<count;++i) {
+            const auto sample = static_cast<uint16_t>(samples[i]);
             data[pos++] = char(sample); data[pos++] = char(sample >> 8);
         }
-        file_.write(data.data(), data.size());
+        file_.write(data.data(), size);
         if (!file_) throw std::runtime_error("WAV write failed (disk full or removed)");
         bytes_ += size;
+    }
+    void write(const Block& block) {
+        std::array<int16_t,BlockFrames*2> samples{};
+        size_t index=0;
+        for(const auto& frame:block) { samples[index++]=toPcm(frame.l); samples[index++]=toPcm(frame.r); }
+        writePcm(samples.data(),samples.size());
     }
     void finish() {
         if (!file_.is_open()) return;

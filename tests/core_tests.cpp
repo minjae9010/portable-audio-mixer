@@ -1,6 +1,7 @@
 #include "mixer_core.hpp"
 #include "wav_writer.hpp"
 #include "mix_output.hpp"
+#include "clip_capture.hpp"
 #include "../shared/pcm_ring.hpp"
 #include <filesystem>
 #include <fstream>
@@ -93,11 +94,21 @@ void wavTests(const std::filesystem::path& path) {
 }
 void outputFaderTests() {
     mix::OutputControl output;
+    output.gain=2;
+    mix::OutputFader boost(output.target());
+    mix::Block amplified; amplified.fill({.3f,-.2f});
+    require(near(boost.apply(amplified,output),.6f) && near(amplified.back().r,-.4f),"200 percent must amplify both stereo channels");
+    amplified.fill({.8f,-.8f}); boost.apply(amplified,output);
+    require(mix::limit(amplified)==mix::BlockFrames && near(amplified.back().l,1) && near(amplified.back().r,-1),"Boost overload must be counted and bounded before output");
+    output.gain=10;
+    require(near(output.target(),2),"Excessive boost must be bounded");
     output.gain=.5f;
     mix::OutputFader fader(output.target());
     mix::Block block; block.fill({.8f,-.4f});
     float peak=fader.apply(block,output);
     require(near(peak,.4f) && near(block.back().l,.4f) && near(block.back().r,-.2f),"Master gain must scale the mixed stereo signal and its meter");
+    block.fill({1.6f,-1.6f}); fader.apply(block,output);
+    require(mix::limit(block)==0 && near(block.back().l,.8f),"Master attenuation must preserve headroom before final limiting");
     output.muted=true; block.fill({.8f,-.4f}); fader.apply(block,output);
     require(block.front().l>0 && near(block.back().l,0),"Mute must ramp over one block without a discontinuous gain step");
     block.fill({.8f,-.4f}); peak=fader.apply(block,output);
@@ -125,6 +136,34 @@ void independentInputTests() {
     sum.fill({2,-2}); require(mix::limit(sum)==mix::BlockFrames && sum[0].l==1 && sum[0].r==-1,"Final bus must limit combined audio once");
     mix::InputFader initiallyMuted(0); sum.fill({1,1}); initiallyMuted.apply(sum,0);
     require(sum[0].l==0 && sum.back().r==0,"Starting an app muted must not leak its first block");
+}
+void routeAndClipTests() {
+    mix::Block apps,voice,clips;
+    apps.fill({.25f,-.125f}); voice.fill({.125f,.25f}); clips.fill({-.5f,.125f});
+    auto live=mix::compose(mix::Route::Live,apps,voice,clips);
+    auto box=mix::compose(mix::Route::Soundbox,apps,voice,clips);
+    require(near(live[0].l,.375f) && near(live[0].r,.125f),"Live includes the browser/app and mic but not the saved clip");
+    require(near(box[0].l,-.375f) && near(box[0].r,.375f),"Soundbox includes the clip and same mic but not live apps");
+    const auto& localClips=mix::speakerMonitorBlock(mix::Route::Soundbox,box,clips);
+    require(near(localClips[0].l,-.5f) && near(localClips[0].r,.125f),
+            "Soundbox speakers must contain only the clip, not the live mic");
+    require(near(mix::speakerMonitorBlock(mix::Route::Live,live,clips)[0].l,.375f),
+            "Live speaker monitoring still uses the complete mix");
+    box=mix::compose(mix::Route::Soundbox,apps,voice,{});
+    require(near(box[0].l,.125f) && near(box[0].r,.25f),"Mic remains live when a soundbox clip ends");
+
+    mix::ClipCapture recorder;
+    recorder.push(apps); require(recorder.take().empty(),"Idle input must never be recorded");
+    recorder.start(); recorder.push(apps);
+    require(recorder.state().recording && recorder.state().frames==mix::BlockFrames,"Armed clip must collect the app block");
+    auto pcm=recorder.take();
+    require(pcm.size()==mix::BlockFrames*2 && pcm[0]==mix::toPcm(.25f) && pcm[1]==mix::toPcm(-.125f),
+            "A clip stores the app signal without the voice or playback bus");
+    recorder.start();
+    for(size_t n=0;n<mix::ClipCapture::MaxFrames/mix::BlockFrames+1;++n) recorder.push(apps);
+    require(!recorder.state().recording && recorder.state().frames==mix::ClipCapture::MaxFrames,
+            "A recording stops and preserves audio at five minutes");
+    require(recorder.take().size()==mix::ClipCapture::MaxFrames*2,"Auto-stop must still hand over the recording");
 }
 void virtualMicRingTests() {
     pm::PcmRing ring;
@@ -159,7 +198,7 @@ void virtualMicRingTests() {
 }
 int main(int argc, char** argv) {
     try {
-        timelineTests(); mixingTests(); outputFaderTests(); independentInputTests(); virtualMicRingTests();
+        timelineTests(); mixingTests(); outputFaderTests(); independentInputTests(); routeAndClipTests(); virtualMicRingTests();
         const auto path = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path("core-test.wav");
         wavTests(path);
         std::cout << "PASS: " << assertions << " assertions; WAV artifact: " << path.string() << '\n';
