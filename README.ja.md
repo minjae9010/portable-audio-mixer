@@ -4,13 +4,13 @@
 <h1 align="center">Portable Audio Mixer</h1>
 <p align="center"><strong>アプリの音と声を、ひとつのミックスに。</strong></p>
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.5.1-a78bfa?style=flat-square" alt="Version 0.5.1">
+  <img src="https://img.shields.io/badge/version-0.7.3-a78bfa?style=flat-square" alt="Version 0.7.3">
   <img src="https://img.shields.io/badge/platform-Windows_11_x64-60a5fa?style=flat-square" alt="Windows 11 x64">
   <img src="https://img.shields.io/badge/audio-48_kHz_%C2%B7_stereo-5eead4?style=flat-square" alt="48 kHz stereo">
   <a href="LICENSE"><img src="https://img.shields.io/badge/source-MIT-a78bfa?style=flat-square" alt="Source license: MIT"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/minjae9010/portable-audio-mixer/raw/refs/heads/main/downloads/PortableMixer.exe"><img src="https://img.shields.io/badge/Download-PortableMixer.exe-7c3aed?style=for-the-badge&logo=windows&logoColor=white" alt="Download PortableMixer.exe"></a>
+  <a href="https://github.com/minjae9010/portable-audio-mixer/releases/latest/download/PortableMixer.exe"><img src="https://img.shields.io/badge/Download-PortableMixer.exe-7c3aed?style=for-the-badge&logo=windows&logoColor=white" alt="Download PortableMixer.exe"></a>
 </p>
 <p align="center">
   <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <a href="README.zh-CN.md">简体中文</a>
@@ -32,9 +32,9 @@
 
 ## クイックスタート
 
-1. **[PortableMixer.exe をダウンロード](https://github.com/minjae9010/portable-audio-mixer/raw/refs/heads/main/downloads/PortableMixer.exe)** し、Windows 11 x64 で実行して UAC を承認します。
+1. **[PortableMixer.exe をダウンロード](https://github.com/minjae9010/portable-audio-mixer/releases/latest/download/PortableMixer.exe)** し、Windows 11 x64 で実行して UAC を承認します。
 2. VB-CABLE がない場合は `예`（はい）で同梱の公式インストーラーを開き、**Install Driver** を選択します。インストーラーを閉じるとアプリはデバイスを無効化して終了します。製造元の案内に従って必要なら再起動し、アプリを再び起動します。
-3. `앱 추가`（アプリ追加）でアプリを選び、メイン画面の **`믹스 시작`（ミックス開始）**を押します。マイクは任意で、初期状態では使用しません。`송출 설정`（出力設定）でマイクや WAV 保存を設定できます。開始できない場合はメイン画面のデバイス状態を確認してください。
+3. `앱 추가`（アプリ追加）でアプリを選び、メイン画面の **`송출 시작`（ミックス開始）**を押します。マイクは任意で、初期状態では使用しません。`설정`（出力設定）でマイクや WAV 保存を設定できます。開始できない場合はメイン画面のデバイス状態を確認してください。
 4. Discord の入力デバイスを **CABLE Output (VB-Audio Virtual Cable)** に設定します。
 5. **X / 終了**でアプリを閉じると VB-CABLE を無効化し、次回起動時に再び有効化します。
 
@@ -43,15 +43,21 @@
 ## 音声の流れ
 
 ```text
-アプリ + マイク → Portable Mixer → CABLE Input → CABLE Output → Discord
+アプリまたはクリップ + マイク → Portable Mixer → CABLE Input → CABLE Output → Discord・ゲーム
                          └────→ WAV（任意）
 ```
 
 WASAPI shared mode、**48 kHz / ステレオ / PCM16** で出力します。Windows の既定出力は通常のスピーカーやヘッドホンに設定します。主画面のスライダーとミュートは送信ミックスだけに作用し、Windows セッション音量を変更しません。同じ CABLE へ別のアプリが直接出力するとその音も混ざります。
 
+## サウンドボード
+
+`바로 송출` はアプリ音声とマイク、`사운드박스` はクリップと同じマイクを送信します。ライブ送信中にアプリの音だけを最大 5 分録音し、保存されたクリップに後からショートカットを割り当てられます。Discord やゲームのマイク入力には **CABLE Output** を選択してください。
+
+WAV、MP3、MP4 などを登録できます。MP4 は最初の音声トラックを使います。`자동 지정` で空いているショートカットを割り当てられます。サウンドボードを選択中は、送信していなければローカル再生、送信中ならクリップを相手に送ります。同じキーで停止し、もう一度押すと最初から再生します。`클립만 듣기` をオンにするとマイクを除いたクリップ音声を自分のスピーカーでも聴けます。最大 16 ファイル、各 5 分までです。
+
 ## 現在の音を確認する
 
-**`믹스 듣기`（ミックスを聴く）**をオンにすると、仮想マイクへ送る最終ミックスを Windows の既定スピーカーでも再生します。アプリ別音量・ミュート、マイクゲイン、出力マスターが同じように反映されます。キャプチャデバイスの選択は不要です。
+**`내 스피커로 듣기`（スピーカーで聴く）**をオンにすると、仮想マイクへ送る最終ミックスを Windows の既定スピーカーでも再生します。アプリ別音量・ミュート、マイクゲイン、出力マスターが同じように反映されます。キャプチャデバイスの選択は不要です。
 
 オフにするとスピーカーでの確認だけを停止します。既定出力が送信先の仮想 CABLE と同じ場合は再生を拒否します。実際のスピーカーを既定にして再度オンにしてください。元のアプリ音声と確認音が同じスピーカーで重なることがあります。Discord 受信側の処理結果は含みません。
 
@@ -81,7 +87,7 @@ Windows PnP デバイス単位で録音・再生の両方を無効化します�
 | 項目 | 結果 |
 |:---|:---|
 | Windows ビルド、ミキサー / WAV / PCM テスト | 合格 |
-| デバイス寿命の模擬試験 | 9 シナリオ合格 |
+| デバイス寿命の模擬試験 | 11 シナリオ合格 |
 | 同梱ファイルのサイズ・SHA256 | 31 ファイルが原本と一致 |
 | 公式 Pack45 Windows 10/11 x64 カタログ | Microsoft 署名を確認 |
 | 同梱インストーラーの実行 | **未試験** |
