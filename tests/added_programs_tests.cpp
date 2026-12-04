@@ -43,6 +43,13 @@ int main() {
         require(!a.muted && !b.muted && visible[0].inputControl->muted.load(),"Mix mute must not mute the Windows app");
         require(visible[0].pids.size()==2,"Every distinct process must reach the capture registry");
         require(other.level==1,"Same filename in another directory must remain untouched");
+        visible[0].setLevel(2); visible[0].read();
+        require(visible[0].level==2 && visible[0].inputControl->target()==0,"Boost must persist while muted without leaking audio");
+        visible[0].setMute(false);
+        require(visible[0].inputControl->target()==2,"Unmute must restore the selected boost");
+        a.read(); b.read();
+        require(a.level==1 && b.level==1 && windowsWrites==0,"Boost must not modify Windows session volumes");
+        visible[0].setLevel(.4f); visible[0].setMute(true);
         visible=added.reconcile({other});
         require(visible.size()==1 && visible[0].volumes.empty(),"Closed app must retain an offline strip without binding another app");
         require(visible[0].muted && std::abs(visible[0].level-.4f)<.0001f,"Offline refresh must preserve independent mix settings");

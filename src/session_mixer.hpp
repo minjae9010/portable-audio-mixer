@@ -32,7 +32,7 @@ struct Channel {
     void read() {
         peak = 0; muted = true;
         if(output) {
-            level=std::clamp(mix::finiteSample(output->gain.load()),0.0f,1.0f); muted=output->muted.load();
+            level=std::clamp(mix::finiteSample(output->gain.load()),0.0f,mix::MaxMixGain); muted=output->muted.load();
             playing=output->active.load(); peak=playing ? output->peak.load() : 0;
             device=master ? (playing ? L"가상 마이크 · 송출 중" : L"송출 시작 전")
                           : !output->armed.load() ? L"송출 시작 전"
@@ -51,7 +51,7 @@ struct Channel {
         for (auto& m : meters) { float p = 0; if (SUCCEEDED(m->GetPeakValue(&p))) peak = std::max(peak, p); }
     }
     HRESULT setLevel(float value) {
-        if(output) { output->gain=std::clamp(mix::finiteSample(value),0.0f,1.0f); read(); return S_OK; }
+        if(output) { output->gain=std::clamp(mix::finiteSample(value),0.0f,mix::MaxMixGain); read(); return S_OK; }
         return E_ACCESSDENIED;
     }
     HRESULT setMute(bool value) {

@@ -3,18 +3,20 @@
 #include <atomic>
 
 namespace mix {
+constexpr float MaxMixGain = 2.0f;
+constexpr int MaxMixPercent = 200;
 struct OutputControl {
     std::atomic<float> gain{1}, peak{0};
     std::atomic<bool> muted{false}, active{false};
     std::atomic<bool> failed{false};
     std::atomic<bool> armed{false};
-    float target() const { return muted.load() ? 0.0f : std::clamp(finiteSample(gain.load()),0.0f,1.0f); }
+    float target() const { return muted.load() ? 0.0f : std::clamp(finiteSample(gain.load()),0.0f,MaxMixGain); }
 };
 // Audio-thread owned. The same processed block goes to both output and recording.
 class OutputFader {
     float gain_;
 public:
-    explicit OutputFader(float initial=1) : gain_(std::clamp(finiteSample(initial),0.0f,1.0f)) {}
+    explicit OutputFader(float initial=1) : gain_(std::clamp(finiteSample(initial),0.0f,MaxMixGain)) {}
     float apply(Block& block,const OutputControl& control) {
         const float target=control.target(), start=gain_;
         float peak=0;
